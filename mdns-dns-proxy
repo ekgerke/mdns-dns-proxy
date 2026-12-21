@@ -35,7 +35,9 @@ stop() {
     rm -f "$conf" || return 1
     # Keep the guard if the listener cannot be removed.
     if [[ $(systemctl is-system-running 2>/dev/null || :) != stopping ]] && systemctl is-active --quiet systemd-resolved; then
-        systemctl restart systemd-resolved || return 1
+        # ExecStop runs before resolved can stop under normal unit ordering.
+        # Restart only the already-running resolver, without waiting on this unit.
+        systemctl restart systemd-resolved --job-mode=ignore-dependencies || return 1
     fi
     for proto in tcp udp; do
         rule remove "$proto" ACCEPT -i "$VPN_IF"

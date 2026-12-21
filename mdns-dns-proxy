@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kristo Gerke
+# Run through mdns-dns-proxy.service on a dedicated Linux VPN gateway.
+set -euo pipefail
+
+case ${1:-} in
+    start|stop) action=$1 ;;
+    *) echo 'Usage: mdns-dns-proxy start|stop' >&2; exit 2 ;;
+esac
+: "${VPN_IF:?set VPN_IF}" "${LAN_IF:?set LAN_IF}" "${VPN_IP:?set VPN_IP}"
+for dev in "$VPN_IF" "$LAN_IF"; do
+    [[ $dev =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$ && $dev != lo ]] || exit 2
+done
+[[ $VPN_IF != "$LAN_IF" && $VPN_IP =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || exit 2
+IFS=. read -ra octets <<< "$VPN_IP"
+for octet in "${octets[@]}"; do
+    [[ $octet == 0 || $octet != 0* ]] && (( 10#$octet <= 255 )) || exit 2
+done
+(( octets[0] > 0 && octets[0] != 127 && octets[0] < 224 )) || exit 2
+
+conf=/run/systemd/resolved.conf.d/95-mdns-dns-proxy.conf
+rule() {
+    local op=$1 proto=$2 target=$3
+    shift 3
+    local args=("$@" -d "$VPN_IP" -p "$proto" --dport 53 -m comment --comment mdns-dns-proxy -j "$target")
+    if iptables -w 5 -C INPUT "${args[@]}" 2>/dev/null; then
+        if [[ $op == remove ]]; then iptables -w 5 -D INPUT "${args[@]}"; fi
+    elif [[ $op == add ]]; then
+        iptables -w 5 -I INPUT "${args[@]}"
+    fi
+}
+
+stop() {
+    rm -f "$conf" || return 1
+    # Keep the guard if the listener cannot be removed.
+    if [[ $(systemctl is-system-running 2>/dev/null || :) != stopping ]] && systemctl is-active --quiet systemd-resolved; then
+        systemctl restart systemd-resolved || return 1
+    fi
+    for proto in tcp udp; do
+        rule remove "$proto" ACCEPT -i "$VPN_IF"
+        rule remove "$proto" ACCEPT -i lo
+        rule remove "$proto" DROP
+    done
+}
+if [[ $action == stop ]]; then
+    stop
+    exit 0
+fi
+
+systemctl is-active --quiet systemd-resolved
+ip link show dev "$LAN_IF" >/dev/null
+ip -o -4 addr show dev "$VPN_IF" | awk '{split($4,a,"/"); print a[1]}' | grep -Fxq "$VPN_IP" || {
+    echo "Expected $VPN_IP on $VPN_IF" >&2
+    exit 1
+}
+if [[ -e $conf ]]; then echo "Already configured: $conf" >&2; exit 1; fi
+mkdir -p "$(dirname "$conf")"
+trap 'rc=$?; stop; exit "$rc"' EXIT
+for proto in tcp udp; do
+    rule add "$proto" DROP
+    rule add "$proto" ACCEPT -i lo
+    rule add "$proto" ACCEPT -i "$VPN_IF"
+done
+printf '[Resolve]\nMulticastDNS=resolve\nDNSStubListenerExtra=%s\n' "$VPN_IP" > "$conf"
+systemctl restart systemd-resolved
+resolvectl mdns "$LAN_IF" resolve
+resolvectl mdns "$VPN_IF" no
+for proto in t u; do
+    ss -H -ln"$proto"4 'sport = :53' | awk '{print $4}' | grep -Fxq "$VPN_IP:53" || {
+        echo "Missing port 53 listener on $VPN_IP ($proto)" >&2
+        exit 1
+    }
+done
+trap - EXIT

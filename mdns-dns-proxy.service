@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Kristo Gerke
+[Unit]
+Description=DNS for WireGuard clients with LAN mDNS resolution
+Requires=wg-quick@wg0.service
+Wants=systemd-resolved.service
+After=systemd-resolved.service network-online.target wg-quick@wg0.service
+PartOf=wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/mdns-dns-proxy.env
+ExecStart=/bin/bash /usr/local/sbin/mdns-dns-proxy start
+ExecStop=/bin/bash /usr/local/sbin/mdns-dns-proxy stop
+
+[Install]
+WantedBy=wg-quick@wg0.service

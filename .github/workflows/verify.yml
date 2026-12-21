@@ -53,6 +53,7 @@ jobs:
           group = '224.0.0.251'
           addr = s.inet_aton('198.51.100.2')
           sock.setsockopt(s.IPPROTO_IP, s.IP_ADD_MEMBERSHIP, s.inet_aton(group) + addr)
+          sock.setsockopt(s.IPPROTO_IP, s.IP_MULTICAST_IF, addr)
           sock.setsockopt(s.IPPROTO_IP, s.IP_MULTICAST_TTL, 255)
           sock.settimeout(15)
           name = b'\x07printer\x05local\0'
